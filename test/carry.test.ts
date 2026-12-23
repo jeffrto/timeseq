@@ -55,8 +55,8 @@ test('uses the section date and keeps already dated stamps', () => {
 test('migrated tasks are not collected again', () => {
 	const lines = ['- [ ] **09:00:00**: a', '\t- [ ] **09:01:00**: b'];
 	const r = collectOpen(lines, '2026-12-22', ctx);
-	const after = lines.map((t, n) => (r.marked.includes(n) ? markMigrated(t, ctx.isStamp) : t));
-	assert.deepEqual(after, ['- [>] **09:00:00**: a', '\t- [>] **09:01:00**: b']);
+	const after = lines.map((t, n) => (r.marked.includes(n) ? markMigrated(t, ctx.isStamp, '[[2026-12-23]]') : t));
+	assert.deepEqual(after, ['- [>] **09:00:00**: a ➡️ [[2026-12-23]]', '\t- [>] **09:01:00**: b ➡️ [[2026-12-23]]']);
 	assert.deepEqual(collectOpen(after, '2026-12-22', ctx).carried, []);
 });
 
@@ -87,4 +87,10 @@ test('adds today heading when missing', () => {
 		'',
 	]);
 	assert.deepEqual(insertCarried([''], '2026-12-23', ['- [ ] c'], ctx), ['## [[2026-12-23]]', '- [ ] c', '']);
+});
+
+test('markMigrated leaves non-open lines alone', () => {
+	for (const t of ['- [x] **09:00:00**: a', '- [>] **09:00:00**: a ➡️ [[2026-12-23]]', '- **09:00:00**: a']) {
+		assert.equal(markMigrated(t, ctx.isStamp, '[[2026-12-24]]'), t);
+	}
 });

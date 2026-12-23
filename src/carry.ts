@@ -69,11 +69,12 @@ export function collectOpen(lines: string[], fileDate: string, ctx: CarryCtx): C
 	return { carried, marked };
 }
 
-export function markMigrated(text: string, isStamp: (s: string) => boolean): string {
+// "- [ ] task" -> "- [>] task ➡️ [[dest]]"
+export function markMigrated(text: string, isStamp: (s: string) => boolean, dest: string): string {
 	const p = parseLine(text, isStamp);
 	if (!OPEN_RE.test(p.checkbox)) return text;
 	const at = p.indent.length + p.marker.length;
-	return text.slice(0, at) + '[>]' + text.slice(at + 3);
+	return text.slice(0, at) + '[>]' + text.slice(at + 3).trimEnd() + ` ➡️ ${dest}`;
 }
 
 // Appends at the end of today's dated section, or adds the heading at the end of the note.

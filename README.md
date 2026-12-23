@@ -37,7 +37,7 @@ The plugin uses your Daily Note settings (if enabled) to match your preferred da
 | --- | --- |
 | **Start log entry** | Inserts a dated level-2 heading and a first timestamped bullet. |
 | **Jump to latest log header** | Scrolls to the newest dated heading and places the cursor below it. |
-| **Carry over open tasks to today** | Copies the open timestamped tasks (with their sub-items) from the latest earlier daily note to the end of today's section, creating today's note if needed. The stamp keeps its original date and time (`**2026-12-22 09:33:32**`), so the completion date and duration stay right. In the old note the tasks become `- [>]` (migrated), so running it twice does nothing. Needs the Daily notes core plugin. |
+| **Carry over open tasks to today** | Copies the open timestamped tasks (with their sub-items) from the latest earlier daily note to the end of today's section, creating today's note if needed. The stamp keeps its original date and time (`**2026-12-22 09:33:32**`), so the completion date and duration stay right. In the old note the tasks become `- [>] … ➡️ [[today]]` (migrated, shown with an arrow), so running it twice does nothing. Needs the Daily notes core plugin. |
 
 ## Settings
 

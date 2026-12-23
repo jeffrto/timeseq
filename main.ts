@@ -235,10 +235,12 @@ export default class TimelogPlugin extends Plugin {
 		await this.app.vault.process(todayFile, (text) =>
 			insertCarried(text.split('\n'), todayDate, carried, cctx).join('\n'),
 		);
+		const name = today.format(fileFormat);
+		const dest = todayDate === name ? `[[${todayDate}]]` : `[[${todayDate}|${name}]]`;
 		await this.app.vault.process(source, (text) => {
 			const lines = text.split('\n');
 			for (const n of collectOpen(lines, fileDate, cctx).marked) {
-				lines[n] = markMigrated(lines[n], cctx.isStamp);
+				lines[n] = markMigrated(lines[n], cctx.isStamp, dest);
 			}
 			return lines.join('\n');
 		});

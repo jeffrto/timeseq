@@ -6,3 +6,27 @@ body.timeseq-subtle .timeseq-stamp .cm-formatting {
 	font-size: 0.85em;
 	font-variant-numeric: tabular-nums;
 }
+
+/* Migrated tasks ("- [>]"): arrow instead of a check, text not struck through */
+.HyperMD-task-line[data-task=">"],
+li[data-task=">"] {
+	--checklist-done-decoration: none;
+	--checklist-done-color: var(--text-muted);
+}
+
+input.task-list-item-checkbox[data-task=">"]:checked,
+li[data-task=">"] > input.task-list-item-checkbox:checked,
+li[data-task=">"] > p > input.task-list-item-checkbox:checked {
+	border-color: transparent;
+	background-color: var(--text-faint);
+	-webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12h14'/%3E%3Cpath d='m12 5 7 7-7 7'/%3E%3C/svg%3E");
+	mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12h14'/%3E%3Cpath d='m12 5 7 7-7 7'/%3E%3C/svg%3E");
+	-webkit-mask-size: 100% 100%;
+	mask-size: 100% 100%;
+}
+
+input.task-list-item-checkbox[data-task=">"]:checked::after,
+li[data-task=">"] > input.task-list-item-checkbox:checked::after,
+li[data-task=">"] > p > input.task-list-item-checkbox:checked::after {
+	display: none;
+}

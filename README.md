@@ -19,14 +19,14 @@ The plugin uses your Daily Note settings (if enabled) to match your preferred da
 - **10:32:41**: Spotted a missing auth header
 	- **10:33:02**: Nested entries get stamped too
 - [ ] **10:34:10**: Write follow-up tests
-- [x] **10:35:00**: Send the summary ✅ 14:05:12
+- [x] **10:35:00**: Send the summary ✅ 14:05:12 (3h30m)
 ```
 
 ## Features
 
 - **Stamp on Enter** – Each new line in a dated section gets a timestamp (default `HH:mm:ss`). Works with physical and mobile keyboards, because it watches the inserted text, not key events. Pasted text is never stamped.
 - **Bullets and tasks** – The timestamp goes after `- `, `1. ` and `- [ ] `. Typing `- ` on an empty line stamps it; typing `[ ] ` right after a fresh stamp turns it into a task. Obsidian's *Toggle checkbox status* (Ctrl/Cmd+L) also works on stamped lines.
-- **Completion time** – Checking a stamped task appends ` ✅ HH:mm:ss`; unchecking removes it.
+- **Completion time** – Checking a stamped task appends ` ✅ HH:mm:ss (3h17m)` with how long it took; unchecking removes it. If the task is finished on a later day than its heading, the date comes first: ` ✅ 2026-12-24 09:10:00 (22h38m)`.
 - **New day heading** – If the section's date isn't today (e.g. after midnight), Enter adds a new `## [[today]]` heading first.
 - **One undo step** – Ctrl/Cmd+Z removes the newline and its timestamp together.
 - Lines inside code blocks and sections under non-dated headings are left alone.
@@ -43,6 +43,8 @@ The plugin uses your Daily Note settings (if enabled) to match your preferred da
 - **Log format** – Moment.js format for the timestamp (default `HH:mm:ss`).
 - **Always use bullets** – Start a `- ` bullet when stamping a line that isn't a list item.
 - **Completion time on tasks** – Append/remove ` ✅ <time>` when checking/unchecking stamped tasks.
+- **Completion date format** – Format of the date added when a task is finished on a later day (empty = daily note file name format).
+- **Completion duration** – Append how long the task took.
 - **Auto-add date heading** – Add a new dated heading when the date rolls over.
 
 ## Installation

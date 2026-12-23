@@ -75,7 +75,7 @@ function decide(tr: Transaction, ctx: Ctx): FilterResult {
 		if (newDoc.lineAt(toB).number !== newLine.number) return;
 		if (seen.has(newLine.number)) return;
 		seen.add(newLine.number);
-		edits.push(...onLineChanged(oldLine.text, newLine.text, newLine.number - 1, ctx));
+		edits.push(...onLineChanged(doc, oldLine.text, newLine.number - 1, ctx));
 	});
 	if (edits.length) return withEdits(tr, edits, 'keep');
 

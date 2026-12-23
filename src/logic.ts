@@ -1,10 +1,15 @@
 // No Obsidian/CodeMirror imports so it can be unit-tested. Line numbers are 0-based.
 
+import { DURATION_RE } from './completion';
+
 export interface Ctx {
 	headerDate(line: string): string | null;
 	isStamp(text: string): boolean;
 	now(): string;
 	today(): string;
+	// Text after "✅ " for a task stamped at `time` under the `date` heading
+	doneStamp(date: string | null, time: string): string;
+	isDoneStamp(text: string): boolean;
 	alwaysBullet: boolean;
 	autoHeading: boolean;
 	stampCompletion: boolean;
@@ -34,7 +39,7 @@ const LINE_RE =
 	/^([\t ]*)(?:((?:[-*+]|\d+[.)])[\t ])(\[.\](?:[\t ]|$))?)?(.*)$/;
 const STAMP_RE = /^\*\*([^*\n]+)\*\*:[\t ]?/;
 const HEADING_RE = /^#{1,6}[\t ]/;
-const DONE_RE = /[\t ]*✅ (\S+)[\t ]*$/;
+const DONE_RE = /[\t ]*✅ ([^✅]*?)(?:[\t ]+(\([^()\s]*\)))?[\t ]*$/;
 
 // Newline + optional list continuation, as inserted by Enter
 export const ENTER_INSERT_RE =
@@ -45,6 +50,7 @@ export interface ParsedLine {
 	marker: string;
 	checkbox: string;
 	stamp: string;
+	time: string;
 	content: string;
 	prefixLen: number;
 }
@@ -56,9 +62,11 @@ export function parseLine(text: string, isStamp: (s: string) => boolean): Parsed
 	const checkbox = m[3] ?? '';
 	let content = m[4];
 	let stamp = '';
+	let time = '';
 	const s = STAMP_RE.exec(content);
 	if (s && isStamp(s[1])) {
 		stamp = s[0];
+		time = s[1];
 		content = content.slice(stamp.length);
 	}
 	return {
@@ -66,6 +74,7 @@ export function parseLine(text: string, isStamp: (s: string) => boolean): Parsed
 		marker,
 		checkbox,
 		stamp,
+		time,
 		content,
 		prefixLen: indent.length + marker.length + checkbox.length,
 	};
@@ -175,27 +184,30 @@ function isChecked(checkbox: string): boolean {
 	return /^\[[xX]\]/.test(checkbox);
 }
 
-export function onLineChanged(
-	oldText: string,
-	newText: string,
-	lineNo: number,
-	ctx: Ctx,
-): LineEdit[] {
+function findDone(text: string, ctx: Ctx): RegExpExecArray | null {
+	const m = DONE_RE.exec(text);
+	if (!m || !ctx.isDoneStamp(m[1])) return null;
+	if (m[2] && !DURATION_RE.test(m[2])) return null;
+	return m;
+}
+
+export function onLineChanged(doc: DocLike, oldText: string, lineNo: number, ctx: Ctx): LineEdit[] {
 	if (!ctx.stampCompletion) return [];
+	const newText = doc.line(lineNo);
 	const o = parseLine(oldText, ctx.isStamp);
 	const n = parseLine(newText, ctx.isStamp);
 	if (!n.stamp || !o.checkbox || !n.checkbox) return [];
 
 	const was = isChecked(o.checkbox);
 	const now = isChecked(n.checkbox);
-	const done = DONE_RE.exec(newText);
-	const hasDone = done !== null && ctx.isStamp(done[1]);
+	const done = findDone(newText, ctx);
 
-	if (!was && now && !hasDone) {
+	if (!was && now && !done) {
+		const date = findSection(doc, lineNo, ctx)?.date ?? null;
 		const end = newText.trimEnd().length;
-		return [{ line: lineNo, from: end, to: newText.length, insert: ` ✅ ${ctx.now()}` }];
+		return [{ line: lineNo, from: end, to: newText.length, insert: ` ✅ ${ctx.doneStamp(date, n.time)}` }];
 	}
-	if (was && !now && hasDone && done) {
+	if (was && !now && done) {
 		return [{ line: lineNo, from: done.index, to: newText.length, insert: '' }];
 	}
 	return [];

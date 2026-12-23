@@ -13,11 +13,14 @@ import { getDailyNoteSettings } from 'obsidian-daily-notes-interface';
 import { isHeading } from './src/logic';
 import type { Ctx } from './src/logic';
 import { createFilter } from './src/filter';
+import { doneText } from './src/completion';
 
 interface TimelogSettings {
 	logFormat: string;
 	alwaysBullet: boolean;
 	stampCompletion: boolean;
+	completionDateFormat: string;
+	completionDuration: boolean;
 	autoAddDateHeading: boolean;
 }
 
@@ -25,6 +28,8 @@ const DEFAULT_SETTINGS: TimelogSettings = {
 	logFormat: 'HH:mm:ss',
 	alwaysBullet: true,
 	stampCompletion: true,
+	completionDateFormat: '',
+	completionDuration: true,
 	autoAddDateHeading: true,
 };
 
@@ -106,11 +111,42 @@ export default class TimelogPlugin extends Plugin {
 			alwaysBullet: this.settings.alwaysBullet,
 			autoHeading: this.settings.autoAddDateHeading,
 			stampCompletion: this.settings.stampCompletion,
+			doneStamp: (date, time) => this.doneStamp(date, time),
+			isDoneStamp: (text) => {
+				const timeFormat = this.timeFormat();
+				return (
+					moment(text, timeFormat, true).isValid() ||
+					moment(text, `${this.completionDateFormat()} ${timeFormat}`, true).isValid()
+				);
+			},
 		};
 	}
 
+	timeFormat(): string {
+		return this.settings.logFormat || DEFAULT_SETTINGS.logFormat;
+	}
+
+	completionDateFormat(): string {
+		// Daily note formats may include folders ("YYYY/MM-MMMM/YYYY-MM-DD"); keep the file name part
+		return this.settings.completionDateFormat || this.dailyNoteFormat.split('/').pop() || DEFAULT_HEADER_FORMAT;
+	}
+
+	doneStamp(date: string | null, time: string): string {
+		const timeFormat = this.timeFormat();
+		let start: moment.Moment | null = null;
+		if (date) {
+			const parsed = moment(`${date} ${time}`, `${this.dailyNoteFormat} ${timeFormat}`, true);
+			if (parsed.isValid()) start = parsed;
+		}
+		return doneText(start, moment(), {
+			timeFormat,
+			dateFormat: this.completionDateFormat(),
+			duration: this.settings.completionDuration,
+		});
+	}
+
 	now(): string {
-		return moment().format(this.settings.logFormat || DEFAULT_SETTINGS.logFormat);
+		return moment().format(this.timeFormat());
 	}
 
 	findLatestDatedHeader(editor: Editor): number | null {
@@ -229,6 +265,29 @@ class TimelogSettingTab extends PluginSettingTab {
 			.addToggle((toggle) =>
 				toggle.setValue(this.plugin.settings.stampCompletion).onChange(async (value) => {
 					this.plugin.settings.stampCompletion = value;
+					await this.plugin.saveSettings();
+				}),
+			);
+
+		new Setting(containerEl)
+			.setName('Completion date format')
+			.setDesc('Moment.js format of the date added before the completion time when a task is finished on a later day. Empty uses the daily note format.')
+			.addMomentFormat((format) =>
+				format
+					.setPlaceholder(this.plugin.dailyNoteFormat.split('/').pop() ?? '')
+					.setValue(this.plugin.settings.completionDateFormat)
+					.onChange(async (value) => {
+						this.plugin.settings.completionDateFormat = value.trim();
+						await this.plugin.saveSettings();
+					}),
+			);
+
+		new Setting(containerEl)
+			.setName('Completion duration')
+			.setDesc('Append how long the task took, e.g. " ✅ 13:50:16 (3h17m)".')
+			.addToggle((toggle) =>
+				toggle.setValue(this.plugin.settings.completionDuration).onChange(async (value) => {
+					this.plugin.settings.completionDuration = value;
 					await this.plugin.saveSettings();
 				}),
 			);

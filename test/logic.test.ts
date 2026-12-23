@@ -17,6 +17,8 @@ const ctx = {
 	alwaysBullet: true,
 	autoHeading: true,
 	stampCompletion: true,
+	doneStamp: (date: string | null, _time: string) => (date && date !== '2026-11-27' ? '2026-11-27 10:00:05' : '10:00:05'),
+	isDoneStamp: (s: string) => /^(\d{4}-\d{2}-\d{2} )?\d\d:\d\d:\d\d$/.test(s),
 };
 
 const doc = (...lines: string[]) => ({ lines: lines.length, line: (n: number) => lines[n] });
@@ -126,20 +128,41 @@ test('Typing "[ ] " after a fresh stamp moves the checkbox first', () => {
 	}
 });
 
+const lc = (oldText: string, newText: string, c = ctx) => onLineChanged(doc(newText), oldText, 0, c);
+
 test('Checking a stamped task appends completion time; unchecking removes it', () => {
-	const checked = onLineChanged('- [ ] **10:00:00**: task', '- [x] **10:00:00**: task', 0, ctx);
+	const checked = lc('- [ ] **10:00:00**: task', '- [x] **10:00:00**: task');
 	assert.equal(apply(['- [x] **10:00:00**: task'], checked), '- [x] **10:00:00**: task ✅ 10:00:05');
 
-	const unchecked = onLineChanged(
-		'- [x] **10:00:00**: task ✅ 10:00:05',
-		'- [ ] **10:00:00**: task ✅ 10:00:05',
-		0,
-		ctx,
-	);
+	const unchecked = lc('- [x] **10:00:00**: task ✅ 10:00:05', '- [ ] **10:00:00**: task ✅ 10:00:05');
 	assert.equal(apply(['- [ ] **10:00:00**: task ✅ 10:00:05'], unchecked), '- [ ] **10:00:00**: task');
 
-	assert.deepEqual(onLineChanged('- [x] **10:00:00**: t ✅ 2026-11-27', '- [ ] **10:00:00**: t ✅ 2026-11-27', 0, ctx), []);
-	assert.deepEqual(onLineChanged('- [ ] task', '- [x] task', 0, ctx), []);
+	assert.deepEqual(lc('- [x] **10:00:00**: t ✅ 2026-11-27', '- [ ] **10:00:00**: t ✅ 2026-11-27'), []);
+	assert.deepEqual(lc('- [ ] task', '- [x] task'), []);
+});
+
+test('Completion gets the section date and stamp time', () => {
+	const calls: [string | null, string][] = [];
+	const spy = { ...ctx, doneStamp: (d: string | null, t: string) => (calls.push([d, t]), '10:00:05') };
+	const lines = ['## [[2026-11-26]]', '- [ ] **09:00:00**: task'];
+	const edits = onLineChanged(doc(...lines), lines[1], 1, spy);
+	assert.equal(edits.length, 0);
+	lines[1] = '- [x] **09:00:00**: task';
+	onLineChanged(doc(...lines), '- [ ] **09:00:00**: task', 1, spy);
+	assert.deepEqual(calls, [['2026-11-26', '09:00:00']]);
+});
+
+test('Unchecking removes completion with date and duration', () => {
+	for (const done of ['2026-11-27 10:00:05 (3h17m)', '10:00:05 (45s)', '10:00:05 (1d2h)']) {
+		const text = `- [ ] **10:00:00**: task ✅ ${done}`;
+		const edits = lc(text.replace('[ ]', '[x]'), text);
+		assert.equal(apply([text], edits), '- [ ] **10:00:00**: task');
+	}
+	assert.deepEqual(lc('- [x] **10:00:00**: t ✅ 10:00:05 (foo)', '- [ ] **10:00:00**: t ✅ 10:00:05 (foo)'), []);
+});
+
+test('Checking a task that already has a completion stamp adds nothing', () => {
+	assert.deepEqual(lc('- [ ] **10:00:00**: t ✅ 10:00:05 (5s)', '- [x] **10:00:00**: t ✅ 10:00:05 (5s)'), []);
 });
 
 test('findSection ignores headings inside code', () => {

@@ -11,6 +11,8 @@ const ctx = {
 	alwaysBullet: true,
 	autoHeading: true,
 	stampCompletion: true,
+	doneStamp: (date: string | null, _time: string) => (date && date !== '2026-11-27' ? '2026-11-27 10:00:05' : '10:00:05'),
+	isDoneStamp: (s: string) => /^(\d{4}-\d{2}-\d{2} )?\d\d:\d\d:\d\d$/.test(s),
 };
 
 // "|" marks the cursor

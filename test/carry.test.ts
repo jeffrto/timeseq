@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
 	collectMissing,
 	collectOpen,
+	editLines,
 	insertCarried,
 	linkMigrated,
 	linkTarget,
@@ -132,9 +133,8 @@ test('filter carries only matching tasks; a matching child goes alone', () => {
 
 const TODAY = '2026-12-23';
 const LINK = ' ➡️ [[2026-12-23]]';
-const inToday = (today: string[]) => (d: string) => today.join('\n').includes(`**${d}**`);
 const missing = (lines: string[], today: string[] = [], unlinked = true) =>
-	collectMissing(lines, '2026-12-22', ctx, TODAY, inToday(today), unlinked);
+	collectMissing(lines, '2026-12-22', ctx, TODAY, today, unlinked);
 
 test('unmigrate and linkTarget', () => {
 	assert.equal(unmigrate('\t- [>] **09:00:00**: a ➡️ [[2026/12/2026-12-23|2026-12-23]]', ctx.isStamp), '\t- [ ] **09:00:00**: a');
@@ -235,4 +235,47 @@ test('restore skips code blocks and uses the section date', () => {
 		'- [ ] **2026-12-21 09:00:00**: a',
 		'- [ ] **2026-12-22 10:00:00**: b',
 	]);
+});
+
+test('tasks sharing a stamp are told apart', () => {
+	const lines = ['- [>] **09:00:00**: buy mouse' + LINK, '- [>] **09:00:00**: call Ana' + LINK];
+	const mouse = '- [x] **2026-12-22 09:00:00**: buy mouse ✅ 10:00:00';
+	const ana = '- [ ] **2026-12-22 09:00:00**: call Ana';
+	assert.deepEqual(missing(lines, [mouse]).restored, [ana]);
+	assert.deepEqual(missing(lines, [ana]).restored, ['- [ ] **2026-12-22 09:00:00**: buy mouse']);
+	// An edited copy still counts as present
+	assert.deepEqual(missing(lines, [mouse, ana + ' tomorrow']).restored, []);
+});
+
+test('text after the link is kept and the link still counts', () => {
+	assert.equal(linkTarget('- [>] a ➡️ [[2026-12-21]] ^abc'), '2026-12-21');
+	assert.deepEqual(missing(['- [>] **09:00:00**: a ➡️ [[2026-12-21]] ^abc']).restored, []);
+	const r = missing(['- [>] **09:00:00**: a' + LINK + ' ^abc'], [], false);
+	assert.deepEqual(r.restored, ['- [ ] **2026-12-22 09:00:00**: a ^abc']);
+	assert.deepEqual(r.linkLines, []);
+});
+
+test('open child already linked to today is marked without a second link', () => {
+	const lines = ['- [>] **09:00:00**: trip' + LINK, '\t- [ ] **09:01:00**: bag' + LINK];
+	const r = missing(lines);
+	assert.deepEqual(r.restored, ['- [ ] **2026-12-22 09:00:00**: trip', '\t- [ ] **2026-12-22 09:01:00**: bag']);
+	assert.deepEqual(r.linkLines, [1]);
+	assert.equal(linkMigrated(lines[1], ctx.isStamp, '[[2026-12-23]]'), '\t- [>] **09:01:00**: bag' + LINK);
+});
+
+test('a blank line inside a nested code block does not end the block', () => {
+	const code = ['\t```', '\tx', '', '\ty', '\t```'];
+	const lines = ['- [ ] **09:00:00**: a', ...code, '- [ ] **09:10:00**: b'];
+	const r = collectOpen(lines, '2026-12-22', ctx);
+	assert.deepEqual(r.carried, ['- [ ] **2026-12-22 09:00:00**: a', ...code, '- [ ] **2026-12-22 09:10:00**: b']);
+	assert.deepEqual(r.marked, [0, 6]);
+	// An unclosed fence ends with the list item
+	const open = ['- [ ] **09:00:00**: a', '\t```', '\tx', '', 'text'];
+	assert.deepEqual(collectOpen(open, '2026-12-22', ctx).carried, ['- [ ] **2026-12-22 09:00:00**: a', '\t```', '\tx']);
+});
+
+test('editLines keeps the line endings of the note', () => {
+	const add = (lines: string[]) => [...lines.slice(0, 1), 'x', ...lines.slice(1)];
+	assert.equal(editLines('a\r\nb\r\n', add), 'a\r\nx\r\nb\r\n');
+	assert.equal(editLines('a\nb\n', add), 'a\nx\nb\n');
 });

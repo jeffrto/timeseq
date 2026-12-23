@@ -24,7 +24,18 @@ export interface Missing {
 
 const OPEN_RE = /^\[ \]/;
 const MIGRATED_RE = /^\[>\]/;
-const LINK_RE = /[\t ]*➡️ \[\[([^\]|]+)(?:\|[^\]]*)?\]\][\t ]*$/;
+// The last "➡️ [[…]]" of the line; text such as a block id may follow it
+const LINK_RE = /[\t ]*➡️ \[\[([^\]|]+)(?:\|[^\]]*)?\]\](?!.*➡️ \[\[)/;
+const DONE_RE = /[\t ]*✅ [^✅]*$/;
+
+// Runs `edit` on the lines of a note, keeping its line endings
+export function editLines(text: string, edit: (lines: string[]) => string[]): string {
+	return edit(splitLines(text)).join(text.includes('\r\n') ? '\r\n' : '\n');
+}
+
+export function splitLines(text: string): string[] {
+	return text.split(/\r?\n/);
+}
 
 function width(indent: string): number {
 	let w = 0;
@@ -54,14 +65,19 @@ export function matchesAny(text: string, terms: string[]): boolean {
 }
 
 // End of the block started at `start`: every more-indented line below it, up to a blank one
+// outside a code block
 function blockEnd(lines: string[], start: number, to: number): number {
 	const base = width(/^[\t ]*/.exec(lines[start])?.[0] ?? '');
 	let end = start + 1;
+	let inCode = false;
 	while (end < to) {
 		const t = lines[end];
-		if (t.trim() === '' || width(t.slice(0, t.length - t.trimStart().length)) <= base) break;
+		const blank = t.trim() === '';
+		if (blank ? !inCode : width(t.slice(0, t.length - t.trimStart().length)) <= base) break;
+		if (isFence(t)) inCode = !inCode;
 		end++;
 	}
+	while (lines[end - 1].trim() === '') end--;
 	return end;
 }
 
@@ -74,7 +90,7 @@ function walkBlocks(
 	lines: string[],
 	fileDate: string,
 	ctx: CarryCtx,
-	isHead: (line: ParsedLine, text: string, date: string) => boolean,
+	isHead: (p: ParsedLine, text: string, line: number) => boolean,
 	onBlock: (start: number, end: number, indent: string, date: string) => void,
 ): void {
 	let inCode = false;
@@ -92,7 +108,7 @@ function walkBlocks(
 			continue;
 		}
 		const p = parseLine(text, ctx.isStamp);
-		if (!p.stamp || !isHead(p, text, date)) continue;
+		if (!p.stamp || !isHead(p, text, i)) continue;
 		const end = blockEnd(lines, i, lines.length);
 		onBlock(i, end, p.indent, date);
 		i = end - 1;
@@ -132,47 +148,85 @@ export function unmigrate(text: string, isStamp: (s: string) => boolean): string
 	return (text.slice(0, at) + '[ ]' + text.slice(at + 3)).replace(LINK_RE, '');
 }
 
+// Task text without the link and completion time, which differ between a task and its copy
+function body(content: string): string {
+	return content.replace(LINK_RE, '').replace(DONE_RE, '').trim();
+}
+
 // Migrated tasks whose copy is no longer in today's note, with their children.
-// `has` tells if a dated stamp is in today's note. Tasks without a link (made before
+// Copies are found by stamp; among equal stamps, by text. Tasks without a link (made before
 // links existed) may have gone to any day, so they only count when `unlinked` is set.
 export function collectMissing(
 	lines: string[],
 	fileDate: string,
 	ctx: CarryCtx,
 	today: string,
-	has: (dated: string) => boolean,
+	todayLines: string[],
 	unlinked: boolean,
 ): Missing {
 	const out: Missing = { restored: [], linkLines: [], tasks: 0 };
-	const present = (p: ParsedLine, date: string) => p.stamp !== '' && has(ctx.datedStamp(date, p.time));
 	const wentToday = (p: ParsedLine, text: string) => {
 		if (!MIGRATED_RE.test(p.checkbox)) return false;
 		const target = linkTarget(text);
 		return target === null ? unlinked : target === today;
 	};
-	const isHead = (p: ParsedLine, text: string, date: string) => wentToday(p, text) && !present(p, date);
+
+	const byStamp = new Map<string, { line: number; body: string }[]>();
+	walkBlocks(lines, fileDate, ctx, wentToday, (start, end, _indent, date) => {
+		for (let j = start; j < end; j++) {
+			const p = parseLine(lines[j], ctx.isStamp);
+			if (!p.stamp) continue;
+			const key = `**${ctx.datedStamp(date, p.time)}**`;
+			byStamp.set(key, [...(byStamp.get(key) ?? []), { line: j, body: body(p.content) }]);
+		}
+	});
+	const present = new Set<number>();
+	byStamp.forEach((sources, key) => {
+		const copies = todayLines
+			.filter((t) => t.includes(key))
+			.map((t) => body(t.slice(t.indexOf(key) + key.length).replace(/^:/, '')));
+		const edited = sources.filter((s) => {
+			const at = copies.indexOf(s.body);
+			if (at < 0) return true;
+			copies.splice(at, 1);
+			present.add(s.line);
+			return false;
+		});
+		// Copies left over had their text edited
+		edited.slice(0, copies.length).forEach((s) => present.add(s.line));
+	});
+	const isHead = (p: ParsedLine, text: string, line: number) => wentToday(p, text) && !present.has(line);
 
 	const restore = (start: number, end: number, indent: string, date: string) => {
 		const kept: [number, number][] = [];
 		for (let j = start; j < end; j++) {
 			const text = lines[j];
 			const p = parseLine(text, ctx.isStamp);
-			if (present(p, date)) {
+			if (present.has(j)) {
 				const childEnd = blockEnd(lines, j, end);
 				kept.push([j + 1, childEnd]);
 				j = childEnd - 1;
 				continue;
 			}
 			const reopen = wentToday(p, text);
-			if (reopen || OPEN_RE.test(p.checkbox)) {
+			const open = OPEN_RE.test(p.checkbox);
+			const linked = linkTarget(text) === today;
+			if (reopen || open) {
 				out.tasks++;
-				if (linkTarget(text) !== today) out.linkLines.push(j);
+				if (open || !linked) out.linkLines.push(j);
 			}
-			out.restored.push(redate(dedent(reopen ? unmigrate(text, ctx.isStamp) : text, indent), date, ctx));
+			const copy = open && linked ? text.replace(LINK_RE, '') : reopen ? unmigrate(text, ctx.isStamp) : text;
+			out.restored.push(redate(dedent(copy, indent), date, ctx));
 		}
 		// Below a child that is still in today, missing tasks come back on their own
 		for (const [from, to] of kept) {
-			walkBlocks(lines.slice(from, to), date, ctx, isHead, (s, e, ind, d) => restore(from + s, from + e, ind, d));
+			walkBlocks(
+				lines.slice(from, to),
+				date,
+				ctx,
+				(p, text, n) => isHead(p, text, from + n),
+				(s, e, ind, d) => restore(from + s, from + e, ind, d),
+			);
 		}
 	};
 	walkBlocks(lines, fileDate, ctx, isHead, restore);
@@ -182,7 +236,10 @@ export function collectMissing(
 // Links a line returned in linkLines to today; an open one also becomes migrated
 export function linkMigrated(text: string, isStamp: (s: string) => boolean, dest: string): string {
 	const p = parseLine(text, isStamp);
-	if (OPEN_RE.test(p.checkbox)) return markMigrated(text, isStamp, dest);
+	if (OPEN_RE.test(p.checkbox)) {
+		const linked = linkTarget(text) === linkTarget(` ➡️ ${dest}`);
+		return linked ? text.replace('[ ]', '[>]') : markMigrated(text, isStamp, dest);
+	}
 	if (!MIGRATED_RE.test(p.checkbox) || linkTarget(text) !== null) return text;
 	return `${text.trimEnd()} ➡️ ${dest}`;
 }

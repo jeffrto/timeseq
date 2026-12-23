@@ -20,7 +20,16 @@ import { isHeading } from './src/logic';
 import type { Ctx } from './src/logic';
 import { createFilter } from './src/filter';
 import { doneText } from './src/completion';
-import { collectMissing, collectOpen, insertCarried, linkMigrated, markMigrated, parseTerms } from './src/carry';
+import {
+	collectMissing,
+	collectOpen,
+	editLines,
+	insertCarried,
+	linkMigrated,
+	markMigrated,
+	parseTerms,
+	splitLines,
+} from './src/carry';
 import type { CarryCtx } from './src/carry';
 import { markRenderedStamps, stampHighlighter } from './src/stamp-style';
 
@@ -268,7 +277,7 @@ export default class TimelogPlugin extends Plugin {
 		const carried: string[] = [];
 		let tasks = 0;
 		for (const { file, fileDate } of earlier) {
-			const r = collectOpen((await this.app.vault.read(file)).split('\n'), fileDate, cctx, terms);
+			const r = collectOpen(splitLines(await this.app.vault.read(file)), fileDate, cctx, terms);
 			if (!r.carried.length) continue;
 			sources.push({ file, fileDate });
 			carried.push(...r.carried);
@@ -282,16 +291,17 @@ export default class TimelogPlugin extends Plugin {
 		const todayFile = notes.todayFile ?? (await createDailyNote(notes.today));
 		// Insert first: if marking fails, tasks are duplicated instead of lost
 		await this.app.vault.process(todayFile, (text) =>
-			insertCarried(text.split('\n'), todayDate, carried, cctx).join('\n'),
+			editLines(text, (lines) => insertCarried(lines, todayDate, carried, cctx)),
 		);
 		for (const { file, fileDate } of sources) {
-			await this.app.vault.process(file, (text) => {
-				const lines = text.split('\n');
-				for (const n of collectOpen(lines, fileDate, cctx, terms).marked) {
-					lines[n] = markMigrated(lines[n], cctx.isStamp, dest);
-				}
-				return lines.join('\n');
-			});
+			await this.app.vault.process(file, (text) =>
+				editLines(text, (lines) => {
+					for (const n of collectOpen(lines, fileDate, cctx, terms).marked) {
+						lines[n] = markMigrated(lines[n], cctx.isStamp, dest);
+					}
+					return lines;
+				}),
+			);
 		}
 
 		await this.openNote(todayFile);
@@ -305,17 +315,21 @@ export default class TimelogPlugin extends Plugin {
 		const { earlier, todayDate, dest } = notes;
 
 		const cctx = this.carryCtx();
-		const todayText = notes.todayFile ? await this.app.vault.read(notes.todayFile) : '';
-		const has = (dated: string) => todayText.includes(`**${dated}**`);
+		// The editor saves with a delay; without this, tasks just deleted would still be on disk
+		for (const leaf of this.app.workspace.getLeavesOfType('markdown')) {
+			const { view } = leaf;
+			if (notes.todayFile && view instanceof MarkdownView && view.file === notes.todayFile) await view.save();
+		}
+		const todayLines = notes.todayFile ? splitLines(await this.app.vault.read(notes.todayFile)) : [];
 		const latest = earlier[earlier.length - 1].file;
-		const collect = (text: string, file: TFile, fileDate: string) =>
-			collectMissing(text.split('\n'), fileDate, cctx, todayDate, has, file === latest);
+		const collect = (lines: string[], file: TFile, fileDate: string) =>
+			collectMissing(lines, fileDate, cctx, todayDate, todayLines, file === latest);
 
 		const toLink: { file: TFile; fileDate: string }[] = [];
 		const restored: string[] = [];
 		let tasks = 0;
 		for (const { file, fileDate } of earlier) {
-			const r = collect(await this.app.vault.read(file), file, fileDate);
+			const r = collect(splitLines(await this.app.vault.read(file)), file, fileDate);
 			restored.push(...r.restored);
 			tasks += r.tasks;
 			if (r.linkLines.length) toLink.push({ file, fileDate });
@@ -327,16 +341,17 @@ export default class TimelogPlugin extends Plugin {
 
 		const todayFile = notes.todayFile ?? (await createDailyNote(notes.today));
 		await this.app.vault.process(todayFile, (text) =>
-			insertCarried(text.split('\n'), todayDate, restored, cctx).join('\n'),
+			editLines(text, (lines) => insertCarried(lines, todayDate, restored, cctx)),
 		);
 		for (const { file, fileDate } of toLink) {
-			await this.app.vault.process(file, (text) => {
-				const lines = text.split('\n');
-				for (const n of collect(text, file, fileDate).linkLines) {
-					lines[n] = linkMigrated(lines[n], cctx.isStamp, dest);
-				}
-				return lines.join('\n');
-			});
+			await this.app.vault.process(file, (text) =>
+				editLines(text, (lines) => {
+					for (const n of collect(lines, file, fileDate).linkLines) {
+						lines[n] = linkMigrated(lines[n], cctx.isStamp, dest);
+					}
+					return lines;
+				}),
+			);
 		}
 
 		await this.openNote(todayFile);

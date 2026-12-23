@@ -20,7 +20,7 @@ import { isHeading } from './src/logic';
 import type { Ctx } from './src/logic';
 import { createFilter } from './src/filter';
 import { doneText } from './src/completion';
-import { collectOpen, insertCarried, markMigrated } from './src/carry';
+import { collectOpen, insertCarried, markMigrated, parseTerms } from './src/carry';
 import type { CarryCtx } from './src/carry';
 import { markRenderedStamps, stampHighlighter } from './src/stamp-style';
 
@@ -32,6 +32,8 @@ interface TimelogSettings {
 	completionDuration: boolean;
 	autoAddDateHeading: boolean;
 	subtleTimestamps: boolean;
+	carryOverNotes: number;
+	carryOverFilter: string;
 }
 
 const DEFAULT_SETTINGS: TimelogSettings = {
@@ -42,6 +44,8 @@ const DEFAULT_SETTINGS: TimelogSettings = {
 	completionDuration: true,
 	autoAddDateHeading: true,
 	subtleTimestamps: false,
+	carryOverNotes: 1,
+	carryOverFilter: '',
 };
 
 const DEFAULT_HEADER_FORMAT = 'YYYY-MM-DD';
@@ -197,35 +201,44 @@ export default class TimelogPlugin extends Plugin {
 		}
 		const fileFormat = this.dailyNoteFormat.split('/').pop() || DEFAULT_HEADER_FORMAT;
 		const today = moment().startOf('day');
-		let source: TFile | null = null;
-		let sourceDate: moment.Moment | null = null;
+		let earlier: { file: TFile; date: moment.Moment }[] = [];
 		let todayFile: TFile | null = null;
 		try {
 			// The typings say IDailyNote[], but it returns a record of files
 			const notes = getAllDailyNotes() as unknown as Record<string, TFile>;
 			for (const file of Object.values(notes)) {
-				const d = moment(file.basename, fileFormat, true);
-				if (!d.isValid()) continue;
-				if (d.isSame(today, 'day')) todayFile = file;
-				else if (d.isBefore(today) && (!sourceDate || d.isAfter(sourceDate))) {
-					source = file;
-					sourceDate = d;
-				}
+				const date = moment(file.basename, fileFormat, true);
+				if (!date.isValid()) continue;
+				if (date.isSame(today, 'day')) todayFile = file;
+				else if (date.isBefore(today)) earlier.push({ file, date });
 			}
 		} catch {
 			new Notice('Timeseq: daily notes folder not found');
 			return;
 		}
-		if (!source || !sourceDate) {
+		if (!earlier.length) {
 			new Notice('Timeseq: no earlier daily note found');
 			return;
 		}
+		earlier.sort((x, y) => x.date.valueOf() - y.date.valueOf());
+		const count = this.settings.carryOverNotes;
+		if (count > 0) earlier = earlier.slice(-count);
 
 		const cctx = this.carryCtx();
-		const fileDate = sourceDate.format(this.dailyNoteFormat);
-		const { carried, marked } = collectOpen((await this.app.vault.read(source)).split('\n'), fileDate, cctx);
+		const terms = parseTerms(this.settings.carryOverFilter);
+		const sources: { file: TFile; fileDate: string }[] = [];
+		const carried: string[] = [];
+		let tasks = 0;
+		for (const { file, date } of earlier) {
+			const fileDate = date.format(this.dailyNoteFormat);
+			const r = collectOpen((await this.app.vault.read(file)).split('\n'), fileDate, cctx, terms);
+			if (!r.carried.length) continue;
+			sources.push({ file, fileDate });
+			carried.push(...r.carried);
+			tasks += r.marked.length;
+		}
 		if (!carried.length) {
-			new Notice(`Timeseq: no open tasks in ${source.basename}`);
+			new Notice('Timeseq: no open tasks to carry over');
 			return;
 		}
 
@@ -237,18 +250,21 @@ export default class TimelogPlugin extends Plugin {
 		);
 		const name = today.format(fileFormat);
 		const dest = todayDate === name ? `[[${todayDate}]]` : `[[${todayDate}|${name}]]`;
-		await this.app.vault.process(source, (text) => {
-			const lines = text.split('\n');
-			for (const n of collectOpen(lines, fileDate, cctx).marked) {
-				lines[n] = markMigrated(lines[n], cctx.isStamp, dest);
-			}
-			return lines.join('\n');
-		});
+		for (const { file, fileDate } of sources) {
+			await this.app.vault.process(file, (text) => {
+				const lines = text.split('\n');
+				for (const n of collectOpen(lines, fileDate, cctx, terms).marked) {
+					lines[n] = markMigrated(lines[n], cctx.isStamp, dest);
+				}
+				return lines.join('\n');
+			});
+		}
 
 		if (this.app.workspace.getActiveFile() !== todayFile) {
 			await this.app.workspace.getLeaf(false).openFile(todayFile);
 		}
-		new Notice(`Timeseq: carried ${marked.length} open task(s) from ${source.basename}`);
+		const from = sources.length === 1 ? sources[0].file.basename : `${sources.length} notes`;
+		new Notice(`Timeseq: carried ${tasks} open task(s) from ${from}`);
 	}
 
 	now(): string {
@@ -417,6 +433,35 @@ class TimelogSettingTab extends PluginSettingTab {
 					this.plugin.settings.autoAddDateHeading = value;
 					await this.plugin.saveSettings();
 				}),
+			);
+
+		new Setting(containerEl).setName('Carry over open tasks').setHeading();
+
+		new Setting(containerEl)
+			.setName('Notes to look back')
+			.setDesc('How many earlier daily notes the command scans. 1 = only the latest one. 0 = all of them (the first run may bring many old tasks).')
+			.addText((text) =>
+				text
+					.setPlaceholder('1')
+					.setValue(String(this.plugin.settings.carryOverNotes))
+					.onChange(async (value) => {
+						const n = Number.parseInt(value, 10);
+						this.plugin.settings.carryOverNotes = Number.isNaN(n) || n < 0 ? 1 : n;
+						await this.plugin.saveSettings();
+					}),
+			);
+
+		new Setting(containerEl)
+			.setName('Only tasks containing')
+			.setDesc('Comma-separated words or tags, e.g. "#urgent, buy". Case-insensitive. Empty carries every open task.')
+			.addText((text) =>
+				text
+					.setPlaceholder('#urgent, buy')
+					.setValue(this.plugin.settings.carryOverFilter)
+					.onChange(async (value) => {
+						this.plugin.settings.carryOverFilter = value;
+						await this.plugin.saveSettings();
+					}),
 			);
 	}
 }

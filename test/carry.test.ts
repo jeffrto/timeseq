@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { collectOpen, insertCarried, markMigrated } from '../src/carry';
+import { collectOpen, insertCarried, markMigrated, matchesAny, parseTerms } from '../src/carry';
 
 const TIME = /^\d\d:\d\d:\d\d$/;
 const DATED = /^\d{4}-\d{2}-\d{2} \d\d:\d\d:\d\d$/;
@@ -93,4 +93,29 @@ test('markMigrated leaves non-open lines alone', () => {
 	for (const t of ['- [x] **09:00:00**: a', '- [>] **09:00:00**: a ➡️ [[2026-12-23]]', '- **09:00:00**: a']) {
 		assert.equal(markMigrated(t, ctx.isStamp, '[[2026-12-24]]'), t);
 	}
+});
+
+test('parseTerms and matchesAny', () => {
+	assert.deepEqual(parseTerms(' #Urgente, comprar ,, '), ['#urgente', 'comprar']);
+	assert.deepEqual(parseTerms(''), []);
+	assert.ok(matchesAny('anything', []));
+	assert.ok(matchesAny('Comprar mouse', ['comprar']));
+	assert.ok(!matchesAny('ligar pro joão', ['#urgente', 'comprar']));
+});
+
+test('filter carries only matching tasks; a matching child goes alone', () => {
+	const lines = [
+		'- [ ] **09:00:00**: comprar mouse',
+		'- [ ] **09:10:00**: viagem',
+		'\t- [ ] **09:11:00**: comprar adaptador',
+		'\t- [ ] **09:12:00**: notebook',
+		'- [ ] **09:20:00**: ligar #urgente',
+	];
+	const r = collectOpen(lines, '2026-12-22', ctx, ['comprar', '#urgente']);
+	assert.deepEqual(r.carried, [
+		'- [ ] **2026-12-22 09:00:00**: comprar mouse',
+		'- [ ] **2026-12-22 09:11:00**: comprar adaptador',
+		'- [ ] **2026-12-22 09:20:00**: ligar #urgente',
+	]);
+	assert.deepEqual(r.marked, [0, 2, 4]);
 });

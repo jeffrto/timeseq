@@ -29,8 +29,23 @@ function redate(text: string, date: string, ctx: CarryCtx): string {
 	return text.slice(0, at) + ctx.datedStamp(date, p.time) + text.slice(at + p.time.length);
 }
 
+// "#urgent, buy" -> ["#urgent", "buy"]; empty means no filter
+export function parseTerms(filter: string): string[] {
+	return filter
+		.split(',')
+		.map((t) => t.trim().toLowerCase())
+		.filter((t) => t !== '');
+}
+
+export function matchesAny(text: string, terms: string[]): boolean {
+	if (!terms.length) return true;
+	const t = text.toLowerCase();
+	return terms.some((term) => t.includes(term));
+}
+
 // An open stamped task is carried with every more-indented line below it.
-export function collectOpen(lines: string[], fileDate: string, ctx: CarryCtx): Collected {
+// With terms, only tasks whose own line contains one of them are carried.
+export function collectOpen(lines: string[], fileDate: string, ctx: CarryCtx, terms: string[] = []): Collected {
 	const carried: string[] = [];
 	const marked: number[] = [];
 	let inCode = false;
@@ -48,7 +63,7 @@ export function collectOpen(lines: string[], fileDate: string, ctx: CarryCtx): C
 			continue;
 		}
 		const p = parseLine(text, ctx.isStamp);
-		if (!p.stamp || !OPEN_RE.test(p.checkbox)) continue;
+		if (!p.stamp || !OPEN_RE.test(p.checkbox) || !matchesAny(p.content, terms)) continue;
 
 		const base = width(p.indent);
 		let end = i + 1;

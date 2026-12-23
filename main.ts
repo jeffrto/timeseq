@@ -6,14 +6,22 @@ import {
 	Plugin,
 	PluginSettingTab,
 	Setting,
+	TFile,
 	moment,
 } from 'obsidian';
 import { EditorState } from '@codemirror/state';
-import { getDailyNoteSettings } from 'obsidian-daily-notes-interface';
+import {
+	appHasDailyNotesPluginLoaded,
+	createDailyNote,
+	getAllDailyNotes,
+	getDailyNoteSettings,
+} from 'obsidian-daily-notes-interface';
 import { isHeading } from './src/logic';
 import type { Ctx } from './src/logic';
 import { createFilter } from './src/filter';
 import { doneText } from './src/completion';
+import { collectOpen, insertCarried, markMigrated } from './src/carry';
+import type { CarryCtx } from './src/carry';
 import { markRenderedStamps, stampHighlighter } from './src/stamp-style';
 
 interface TimelogSettings {
@@ -54,7 +62,7 @@ export default class TimelogPlugin extends Plugin {
 			EditorState.transactionFilter.of(createFilter(() => this.ctx())),
 		);
 
-		const isStamp = (text: string) => moment(text, this.timeFormat(), true).isValid();
+		const isStamp = (text: string) => this.isStamp(text);
 		this.registerEditorExtension(stampHighlighter(isStamp));
 		this.registerMarkdownPostProcessor((el) => markRenderedStamps(el, isStamp));
 		this.applySubtle();
@@ -107,6 +115,12 @@ export default class TimelogPlugin extends Plugin {
 			},
 		});
 
+		this.addCommand({
+			id: 'carry-over-open-tasks',
+			name: 'Carry over open tasks to today',
+			callback: () => this.carryOver(),
+		});
+
 		this.addSettingTab(new TimelogSettingTab(this.app, this));
 	}
 
@@ -121,20 +135,14 @@ export default class TimelogPlugin extends Plugin {
 	ctx(): Ctx {
 		return {
 			headerDate: (line) => this.extractHeaderDate(line)?.format(this.dailyNoteFormat) ?? null,
-			isStamp: (text) => moment(text, this.settings.logFormat, true).isValid(),
+			isStamp: (text) => this.isStamp(text),
 			now: () => this.now(),
 			today: () => moment().format(this.dailyNoteFormat),
 			alwaysBullet: this.settings.alwaysBullet,
 			autoHeading: this.settings.autoAddDateHeading,
 			stampCompletion: this.settings.stampCompletion,
 			doneStamp: (date, time) => this.doneStamp(date, time),
-			isDoneStamp: (text) => {
-				const timeFormat = this.timeFormat();
-				return (
-					moment(text, timeFormat, true).isValid() ||
-					moment(text, `${this.completionDateFormat()} ${timeFormat}`, true).isValid()
-				);
-			},
+			isDoneStamp: (text) => this.isStamp(text),
 		};
 	}
 
@@ -147,18 +155,98 @@ export default class TimelogPlugin extends Plugin {
 		return this.settings.completionDateFormat || this.dailyNoteFormat.split('/').pop() || DEFAULT_HEADER_FORMAT;
 	}
 
+	datedFormat(): string {
+		return `${this.completionDateFormat()} ${this.timeFormat()}`;
+	}
+
+	// Plain time, or date + time as written on carried-over tasks
+	isStamp(text: string): boolean {
+		return moment(text, this.timeFormat(), true).isValid() || moment(text, this.datedFormat(), true).isValid();
+	}
+
 	doneStamp(date: string | null, time: string): string {
 		const timeFormat = this.timeFormat();
-		let start: moment.Moment | null = null;
-		if (date) {
-			const parsed = moment(`${date} ${time}`, `${this.dailyNoteFormat} ${timeFormat}`, true);
-			if (parsed.isValid()) start = parsed;
+		let start: moment.Moment | null = moment(time, this.datedFormat(), true);
+		if (!start.isValid()) {
+			start = date ? moment(`${date} ${time}`, `${this.dailyNoteFormat} ${timeFormat}`, true) : null;
+			if (start && !start.isValid()) start = null;
 		}
 		return doneText(start, moment(), {
 			timeFormat,
 			dateFormat: this.completionDateFormat(),
 			duration: this.settings.completionDuration,
 		});
+	}
+
+	carryCtx(): CarryCtx {
+		return {
+			isStamp: (text) => this.isStamp(text),
+			headerDate: (line) => this.extractHeaderDate(line)?.format(this.dailyNoteFormat) ?? null,
+			datedStamp: (date, time) => {
+				if (moment(time, this.datedFormat(), true).isValid()) return time;
+				const d = moment(date, this.dailyNoteFormat, true);
+				return d.isValid() ? `${d.format(this.completionDateFormat())} ${time}` : time;
+			},
+		};
+	}
+
+	async carryOver() {
+		if (!appHasDailyNotesPluginLoaded()) {
+			new Notice('Timeseq: enable the Daily notes core plugin first');
+			return;
+		}
+		const fileFormat = this.dailyNoteFormat.split('/').pop() || DEFAULT_HEADER_FORMAT;
+		const today = moment().startOf('day');
+		let source: TFile | null = null;
+		let sourceDate: moment.Moment | null = null;
+		let todayFile: TFile | null = null;
+		try {
+			// The typings say IDailyNote[], but it returns a record of files
+			const notes = getAllDailyNotes() as unknown as Record<string, TFile>;
+			for (const file of Object.values(notes)) {
+				const d = moment(file.basename, fileFormat, true);
+				if (!d.isValid()) continue;
+				if (d.isSame(today, 'day')) todayFile = file;
+				else if (d.isBefore(today) && (!sourceDate || d.isAfter(sourceDate))) {
+					source = file;
+					sourceDate = d;
+				}
+			}
+		} catch {
+			new Notice('Timeseq: daily notes folder not found');
+			return;
+		}
+		if (!source || !sourceDate) {
+			new Notice('Timeseq: no earlier daily note found');
+			return;
+		}
+
+		const cctx = this.carryCtx();
+		const fileDate = sourceDate.format(this.dailyNoteFormat);
+		const { carried, marked } = collectOpen((await this.app.vault.read(source)).split('\n'), fileDate, cctx);
+		if (!carried.length) {
+			new Notice(`Timeseq: no open tasks in ${source.basename}`);
+			return;
+		}
+
+		todayFile ??= await createDailyNote(today);
+		const todayDate = today.format(this.dailyNoteFormat);
+		// Insert first: if marking fails, tasks are duplicated instead of lost
+		await this.app.vault.process(todayFile, (text) =>
+			insertCarried(text.split('\n'), todayDate, carried, cctx).join('\n'),
+		);
+		await this.app.vault.process(source, (text) => {
+			const lines = text.split('\n');
+			for (const n of collectOpen(lines, fileDate, cctx).marked) {
+				lines[n] = markMigrated(lines[n], cctx.isStamp);
+			}
+			return lines.join('\n');
+		});
+
+		if (this.app.workspace.getActiveFile() !== todayFile) {
+			await this.app.workspace.getLeaf(false).openFile(todayFile);
+		}
+		new Notice(`Timeseq: carried ${marked.length} open task(s) from ${source.basename}`);
 	}
 
 	now(): string {
@@ -286,8 +374,8 @@ class TimelogSettingTab extends PluginSettingTab {
 			);
 
 		new Setting(containerEl)
-			.setName('Completion date format')
-			.setDesc('Moment.js format of the date added before the completion time when a task is finished on a later day. Empty uses the daily note format.')
+			.setName('Date format')
+			.setDesc('Moment.js format of the date written before the time when a task is finished on a later day, and on carried-over tasks. Empty uses the daily note file name format. Changing it later stops older dated stamps from being recognized.')
 			.addMomentFormat((format) =>
 				format
 					.setPlaceholder(this.plugin.dailyNoteFormat.split('/').pop() ?? '')

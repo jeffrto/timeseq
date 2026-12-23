@@ -1,6 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { collectOpen, insertCarried, markMigrated, matchesAny, parseTerms } from '../src/carry';
+import {
+	collectMissing,
+	collectOpen,
+	insertCarried,
+	linkMigrated,
+	linkTarget,
+	markMigrated,
+	matchesAny,
+	parseTerms,
+	unmigrate,
+} from '../src/carry';
 
 const TIME = /^\d\d:\d\d:\d\d$/;
 const DATED = /^\d{4}-\d{2}-\d{2} \d\d:\d\d:\d\d$/;
@@ -118,4 +128,111 @@ test('filter carries only matching tasks; a matching child goes alone', () => {
 		'- [ ] **2026-12-22 09:20:00**: ligar #urgente',
 	]);
 	assert.deepEqual(r.marked, [0, 2, 4]);
+});
+
+const TODAY = '2026-12-23';
+const LINK = ' ➡️ [[2026-12-23]]';
+const inToday = (today: string[]) => (d: string) => today.join('\n').includes(`**${d}**`);
+const missing = (lines: string[], today: string[] = [], unlinked = true) =>
+	collectMissing(lines, '2026-12-22', ctx, TODAY, inToday(today), unlinked);
+
+test('unmigrate and linkTarget', () => {
+	assert.equal(unmigrate('\t- [>] **09:00:00**: a ➡️ [[2026/12/2026-12-23|2026-12-23]]', ctx.isStamp), '\t- [ ] **09:00:00**: a');
+	assert.equal(unmigrate('- [>] **09:00:00**: a', ctx.isStamp), '- [ ] **09:00:00**: a');
+	assert.equal(unmigrate('- [x] **09:00:00**: a', ctx.isStamp), '- [x] **09:00:00**: a');
+	assert.equal(linkTarget('- [>] a ➡️ [[2026/12/2026-12-23|2026-12-23]]'), '2026/12/2026-12-23');
+	assert.equal(linkTarget('- [>] see [[other]] ➡️ [[2026-12-23]]'), '2026-12-23');
+	assert.equal(linkTarget('- [>] see [[other]]'), null);
+});
+
+test('restores a task missing from today, once', () => {
+	const lines = ['- [>] **09:00:00**: a' + LINK, '- [>] **2026-12-20 08:00:00**: b' + LINK, '- [ ] **09:05:00**: open'];
+	const r = missing(lines);
+	assert.deepEqual(r.restored, ['- [ ] **2026-12-22 09:00:00**: a', '- [ ] **2026-12-20 08:00:00**: b']);
+	assert.deepEqual(r.linkLines, []);
+	assert.equal(r.tasks, 2);
+	assert.deepEqual(missing(lines, insertCarried([''], TODAY, r.restored, ctx)).restored, []);
+});
+
+test('a copy finished today is not restored', () => {
+	const r = missing(['- [>] **09:00:00**: a' + LINK], ['- [x] **2026-12-22 09:00:00**: a ✅ 10:00:00']);
+	assert.deepEqual(r.restored, []);
+});
+
+test('ignores links to other days; unlinked tasks only when allowed', () => {
+	const lines = ['- [>] **09:00:00**: a ➡️ [[2026-12-21]]', '- [>] **09:01:00**: b'];
+	const r = missing(lines);
+	assert.deepEqual(r.restored, ['- [ ] **2026-12-22 09:01:00**: b']);
+	assert.deepEqual(r.linkLines, [1]);
+	assert.equal(linkMigrated(lines[1], ctx.isStamp, '[[2026-12-23]]'), '- [>] **09:01:00**: b' + LINK);
+	assert.deepEqual(missing(lines, [], false).restored, []);
+});
+
+test('restores children inside the block', () => {
+	const lines = [
+		'- [>] **09:00:00**: trip' + LINK,
+		'\t- [>] **09:01:00**: charger' + LINK,
+		'\t- [x] **09:02:00**: notebook ✅ 09:30:00',
+		'\t- [>] **09:03:00**: moved ➡️ [[2026-12-21]]',
+		'\t- [ ] **09:04:00**: added later',
+		'\tnote',
+	];
+	const r = missing(lines);
+	assert.deepEqual(r.restored, [
+		'- [ ] **2026-12-22 09:00:00**: trip',
+		'\t- [ ] **2026-12-22 09:01:00**: charger',
+		'\t- [x] **2026-12-22 09:02:00**: notebook ✅ 09:30:00',
+		'\t- [>] **2026-12-22 09:03:00**: moved ➡️ [[2026-12-21]]',
+		'\t- [ ] **2026-12-22 09:04:00**: added later',
+		'\tnote',
+	]);
+	// The open child is now in today too, so the next carry over must not copy it again
+	assert.deepEqual(r.linkLines, [4]);
+	assert.equal(linkMigrated(lines[4], ctx.isStamp, '[[2026-12-23]]'), '\t- [>] **09:04:00**: added later' + LINK);
+	assert.equal(r.tasks, 3);
+});
+
+test('child under a done or still present parent comes back alone', () => {
+	const child = '\t- [>] **09:01:00**: child' + LINK;
+	const alone = ['- [ ] **2026-12-22 09:01:00**: child'];
+	assert.deepEqual(missing(['- [x] **09:00:00**: parent ✅ 10:00:00', child]).restored, alone);
+	assert.deepEqual(
+		missing(['- [>] **09:00:00**: parent' + LINK, child], ['- [ ] **2026-12-22 09:00:00**: parent']).restored,
+		alone,
+	);
+});
+
+test('children still in today are not duplicated', () => {
+	const lines = [
+		'- [>] **09:00:00**: trip' + LINK,
+		'\t- [>] **09:01:00**: bag' + LINK,
+		'\t\tbag note',
+		'\t\t- [>] **09:02:00**: socks' + LINK,
+		'\t- [>] **09:03:00**: tickets' + LINK,
+	];
+	const r = missing(lines, ['- [ ] **2026-12-22 09:01:00**: bag', '\tbag note']);
+	assert.deepEqual(r.restored, [
+		'- [ ] **2026-12-22 09:00:00**: trip',
+		'\t- [ ] **2026-12-22 09:03:00**: tickets',
+		'- [ ] **2026-12-22 09:02:00**: socks',
+	]);
+	assert.equal(r.tasks, 3);
+});
+
+test('restore skips code blocks and uses the section date', () => {
+	const lines = [
+		'- [>] **08:00:00**: no section' + LINK,
+		'## [[2026-12-21]]',
+		'- [>] **09:00:00**: a' + LINK,
+		'## Other',
+		'- [>] **10:00:00**: b' + LINK,
+		'```',
+		'- [>] **11:00:00**: code' + LINK,
+		'```',
+	];
+	assert.deepEqual(missing(lines).restored, [
+		'- [ ] **2026-12-22 08:00:00**: no section',
+		'- [ ] **2026-12-21 09:00:00**: a',
+		'- [ ] **2026-12-22 10:00:00**: b',
+	]);
 });

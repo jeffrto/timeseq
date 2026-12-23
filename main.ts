@@ -20,7 +20,7 @@ import { isHeading } from './src/logic';
 import type { Ctx } from './src/logic';
 import { createFilter } from './src/filter';
 import { doneText } from './src/completion';
-import { collectOpen, insertCarried, markMigrated, parseTerms } from './src/carry';
+import { collectMissing, collectOpen, insertCarried, linkMigrated, markMigrated, parseTerms } from './src/carry';
 import type { CarryCtx } from './src/carry';
 import { markRenderedStamps, stampHighlighter } from './src/stamp-style';
 
@@ -34,6 +34,15 @@ interface TimelogSettings {
 	subtleTimestamps: boolean;
 	carryOverNotes: number;
 	carryOverFilter: string;
+}
+
+interface DailyNotes {
+	earlier: { file: TFile; fileDate: string }[];
+	todayFile: TFile | null;
+	today: moment.Moment;
+	todayDate: string;
+	// Link to today's note
+	dest: string;
 }
 
 const DEFAULT_SETTINGS: TimelogSettings = {
@@ -125,6 +134,12 @@ export default class TimelogPlugin extends Plugin {
 			callback: () => this.carryOver(),
 		});
 
+		this.addCommand({
+			id: 'restore-carried-tasks',
+			name: 'Restore carried tasks to today',
+			callback: () => this.restoreCarried(),
+		});
+
 		this.addSettingTab(new TimelogSettingTab(this.app, this));
 	}
 
@@ -194,10 +209,11 @@ export default class TimelogPlugin extends Plugin {
 		};
 	}
 
-	async carryOver() {
+	// Today's note and the earlier ones within "Notes to look back", oldest first
+	findDailyNotes(): DailyNotes | null {
 		if (!appHasDailyNotesPluginLoaded()) {
 			new Notice('Timeseq: enable the Daily notes core plugin first');
-			return;
+			return null;
 		}
 		const fileFormat = this.dailyNoteFormat.split('/').pop() || DEFAULT_HEADER_FORMAT;
 		const today = moment().startOf('day');
@@ -214,23 +230,44 @@ export default class TimelogPlugin extends Plugin {
 			}
 		} catch {
 			new Notice('Timeseq: daily notes folder not found');
-			return;
+			return null;
 		}
 		if (!earlier.length) {
 			new Notice('Timeseq: no earlier daily note found');
-			return;
+			return null;
 		}
 		earlier.sort((x, y) => x.date.valueOf() - y.date.valueOf());
 		const count = this.settings.carryOverNotes;
 		if (count > 0) earlier = earlier.slice(-count);
+
+		const todayDate = today.format(this.dailyNoteFormat);
+		const name = today.format(fileFormat);
+		return {
+			earlier: earlier.map(({ file, date }) => ({ file, fileDate: date.format(this.dailyNoteFormat) })),
+			todayFile,
+			today,
+			todayDate,
+			dest: todayDate === name ? `[[${todayDate}]]` : `[[${todayDate}|${name}]]`,
+		};
+	}
+
+	async openNote(file: TFile) {
+		if (this.app.workspace.getActiveFile() !== file) {
+			await this.app.workspace.getLeaf(false).openFile(file);
+		}
+	}
+
+	async carryOver() {
+		const notes = this.findDailyNotes();
+		if (!notes) return;
+		const { earlier, todayDate, dest } = notes;
 
 		const cctx = this.carryCtx();
 		const terms = parseTerms(this.settings.carryOverFilter);
 		const sources: { file: TFile; fileDate: string }[] = [];
 		const carried: string[] = [];
 		let tasks = 0;
-		for (const { file, date } of earlier) {
-			const fileDate = date.format(this.dailyNoteFormat);
+		for (const { file, fileDate } of earlier) {
 			const r = collectOpen((await this.app.vault.read(file)).split('\n'), fileDate, cctx, terms);
 			if (!r.carried.length) continue;
 			sources.push({ file, fileDate });
@@ -242,14 +279,11 @@ export default class TimelogPlugin extends Plugin {
 			return;
 		}
 
-		todayFile ??= await createDailyNote(today);
-		const todayDate = today.format(this.dailyNoteFormat);
+		const todayFile = notes.todayFile ?? (await createDailyNote(notes.today));
 		// Insert first: if marking fails, tasks are duplicated instead of lost
 		await this.app.vault.process(todayFile, (text) =>
 			insertCarried(text.split('\n'), todayDate, carried, cctx).join('\n'),
 		);
-		const name = today.format(fileFormat);
-		const dest = todayDate === name ? `[[${todayDate}]]` : `[[${todayDate}|${name}]]`;
 		for (const { file, fileDate } of sources) {
 			await this.app.vault.process(file, (text) => {
 				const lines = text.split('\n');
@@ -260,11 +294,53 @@ export default class TimelogPlugin extends Plugin {
 			});
 		}
 
-		if (this.app.workspace.getActiveFile() !== todayFile) {
-			await this.app.workspace.getLeaf(false).openFile(todayFile);
-		}
+		await this.openNote(todayFile);
 		const from = sources.length === 1 ? sources[0].file.basename : `${sources.length} notes`;
 		new Notice(`Timeseq: carried ${tasks} open task(s) from ${from}`);
+	}
+
+	async restoreCarried() {
+		const notes = this.findDailyNotes();
+		if (!notes) return;
+		const { earlier, todayDate, dest } = notes;
+
+		const cctx = this.carryCtx();
+		const todayText = notes.todayFile ? await this.app.vault.read(notes.todayFile) : '';
+		const has = (dated: string) => todayText.includes(`**${dated}**`);
+		const latest = earlier[earlier.length - 1].file;
+		const collect = (text: string, file: TFile, fileDate: string) =>
+			collectMissing(text.split('\n'), fileDate, cctx, todayDate, has, file === latest);
+
+		const toLink: { file: TFile; fileDate: string }[] = [];
+		const restored: string[] = [];
+		let tasks = 0;
+		for (const { file, fileDate } of earlier) {
+			const r = collect(await this.app.vault.read(file), file, fileDate);
+			restored.push(...r.restored);
+			tasks += r.tasks;
+			if (r.linkLines.length) toLink.push({ file, fileDate });
+		}
+		if (!restored.length) {
+			new Notice('Timeseq: nothing to restore');
+			return;
+		}
+
+		const todayFile = notes.todayFile ?? (await createDailyNote(notes.today));
+		await this.app.vault.process(todayFile, (text) =>
+			insertCarried(text.split('\n'), todayDate, restored, cctx).join('\n'),
+		);
+		for (const { file, fileDate } of toLink) {
+			await this.app.vault.process(file, (text) => {
+				const lines = text.split('\n');
+				for (const n of collect(text, file, fileDate).linkLines) {
+					lines[n] = linkMigrated(lines[n], cctx.isStamp, dest);
+				}
+				return lines.join('\n');
+			});
+		}
+
+		await this.openNote(todayFile);
+		new Notice(`Timeseq: restored ${tasks} task(s)`);
 	}
 
 	now(): string {

@@ -16,10 +16,23 @@ export interface Collected {
 }
 
 export interface Missing {
+	// Today's note with the tasks that go next to their parent or children
+	today: string[];
+	// The other tasks, for the end of today's section
 	restored: string[];
 	// Lines of the source note that still need a link to today
 	linkLines: number[];
 	tasks: number;
+}
+
+interface NoteLine {
+	text: string;
+}
+
+// A line to restore or, when `copy` is set, the indent of a child still in today's note
+interface BlockLine {
+	text: string;
+	copy?: NoteLine;
 }
 
 const OPEN_RE = /^\[ \]/;
@@ -64,16 +77,20 @@ export function matchesAny(text: string, terms: string[]): boolean {
 	return terms.some((term) => t.includes(term));
 }
 
+function indentOf(text: string): string {
+	return /^[\t ]*/.exec(text)?.[0] ?? '';
+}
+
 // End of the block started at `start`: every more-indented line below it, up to a blank one
 // outside a code block
 function blockEnd(lines: string[], start: number, to: number): number {
-	const base = width(/^[\t ]*/.exec(lines[start])?.[0] ?? '');
+	const base = width(indentOf(lines[start]));
 	let end = start + 1;
 	let inCode = false;
 	while (end < to) {
 		const t = lines[end];
 		const blank = t.trim() === '';
-		if (blank ? !inCode : width(t.slice(0, t.length - t.trimStart().length)) <= base) break;
+		if (blank ? !inCode : width(indentOf(t)) <= base) break;
 		if (isFence(t)) inCode = !inCode;
 		end++;
 	}
@@ -164,7 +181,9 @@ export function collectMissing(
 	todayLines: string[],
 	unlinked: boolean,
 ): Missing {
-	const out: Missing = { restored: [], linkLines: [], tasks: 0 };
+	const out: Missing = { today: [], restored: [], linkLines: [], tasks: 0 };
+	// Objects, so a line can be found again after others are inserted
+	const note = todayLines.map((text) => ({ text }));
 	const wentToday = (p: ParsedLine, text: string) => {
 		if (!MIGRATED_RE.test(p.checkbox)) return false;
 		const target = linkTarget(text);
@@ -180,29 +199,105 @@ export function collectMissing(
 			byStamp.set(key, [...(byStamp.get(key) ?? []), { line: j, body: body(p.content) }]);
 		}
 	});
-	const present = new Set<number>();
+	// Source line -> its copy in today's note
+	const present = new Map<number, NoteLine>();
 	byStamp.forEach((sources, key) => {
-		const copies = todayLines
-			.filter((t) => t.includes(key))
-			.map((t) => body(t.slice(t.indexOf(key) + key.length).replace(/^:/, '')));
+		const copies = note
+			.filter(({ text }) => text.includes(key))
+			.map((line) => ({ line, body: body(line.text.slice(line.text.indexOf(key) + key.length).replace(/^:/, '')) }));
 		const edited = sources.filter((s) => {
-			const at = copies.indexOf(s.body);
+			const at = copies.findIndex((c) => c.body === s.body);
 			if (at < 0) return true;
-			copies.splice(at, 1);
-			present.add(s.line);
+			present.set(s.line, copies.splice(at, 1)[0].line);
 			return false;
 		});
 		// Copies left over had their text edited
-		edited.slice(0, copies.length).forEach((s) => present.add(s.line));
+		edited.slice(0, copies.length).forEach((s, n) => present.set(s.line, copies[n].line));
 	});
 	const isHead = (p: ParsedLine, text: string, line: number) => wentToday(p, text) && !present.has(line);
 
+	const noteBlockEnd = (at: number) => blockEnd(note.map((l) => l.text), at, note.length);
+	const indented = (text: string, indent: string) => (text.trim() === '' ? text : indent + text);
+	const reindent = (at: number, end: number, indent: string) => {
+		const old = indentOf(note[at].text);
+		if (width(old) === width(indent)) return;
+		for (const l of note.slice(at, end)) l.text = indented(dedent(l.text, old), indent);
+	};
+	// Copy of the task the source line is a child of
+	const parentOf = (start: number) => {
+		const base = width(indentOf(lines[start]));
+		for (let k = start - 1; k >= 0 && lines[k].trim() !== ''; k--) {
+			if (width(indentOf(lines[k])) >= base) continue;
+			const line = present.get(k);
+			if (!line || !parseLine(line.text, ctx.isStamp).stamp) return null;
+			return { line, indent: indentOf(line.text) + indentOf(dedent(lines[start], indentOf(lines[k]))) };
+		}
+		return null;
+	};
+
+	// Puts a block back around its children still in today's note, else below its parent.
+	// False when it has neither, or when it would take over sub-items of another task.
+	const place = (block: BlockLine[], start: number): boolean => {
+		const parent = parentOf(start);
+		const base = parent?.indent ?? '';
+		const from = parent ? note.indexOf(parent.line) : 0;
+		const to = parent ? noteBlockEnd(from) : note.length;
+
+		const copies = block
+			.map((b) => (b.copy && parseLine(b.copy.text, ctx.isStamp).stamp ? note.indexOf(b.copy) : -1))
+			.filter((at) => at >= from && at < to)
+			.sort((x, y) => x - y);
+		const first = copies[0];
+		// With its parent gone, a child may look nested in the one above it
+		const copyEnd = (at: number) => Math.min(noteBlockEnd(at), ...copies.filter((c) => c > at));
+		const inserts: { at: number; lines: NoteLine[] }[] = [];
+		let pending: NoteLine[] = [];
+		let next = first ?? to;
+		const kept: { at: number; end: number; indent: string }[] = [];
+		for (const b of block) {
+			if (!b.copy) {
+				pending.push({ text: indented(b.text, base) });
+			} else if (first !== undefined && note.indexOf(b.copy) === next) {
+				inserts.push({ at: next, lines: pending });
+				pending = [];
+				kept.push({ at: next, end: copyEnd(next), indent: base + b.text });
+				next = copyEnd(next);
+			}
+		}
+		inserts.push({ at: next, lines: pending });
+		// Direct children that follow in another order stay under the parent too
+		const direct = (n: number) => {
+			let k = n - 1;
+			while (k > 0 && width(indentOf(block[k].text)) >= width(block[n].text)) k--;
+			return k === 0;
+		};
+		for (let n; first !== undefined && (n = block.findIndex((b) => b.copy && b.copy === note[next])) > 0 && direct(n); ) {
+			kept.push({ at: next, end: copyEnd(next), indent: base + block[n].text });
+			next = copyEnd(next);
+		}
+
+		if (first === undefined && !parent) return false;
+		const below = note[next]?.text ?? '';
+		if (first !== undefined && below.trim() !== '' && width(indentOf(below)) > width(base)) {
+			if (!parent) return false;
+			note.splice(to, 0, ...inserts.reduce<NoteLine[]>((all, i) => all.concat(i.lines), []));
+			return true;
+		}
+		for (const k of kept) reindent(k.at, k.end, k.indent);
+		for (const i of inserts.reverse()) note.splice(i.at, 0, ...i.lines);
+		return true;
+	};
+
+	let waiting: { block: BlockLine[]; start: number }[] = [];
 	const restore = (start: number, end: number, indent: string, date: string) => {
 		const kept: [number, number][] = [];
+		const block: BlockLine[] = [];
 		for (let j = start; j < end; j++) {
 			const text = lines[j];
 			const p = parseLine(text, ctx.isStamp);
-			if (present.has(j)) {
+			const inToday = present.get(j);
+			if (inToday) {
+				block.push({ text: indentOf(dedent(text, indent)), copy: inToday });
 				const childEnd = blockEnd(lines, j, end);
 				kept.push([j + 1, childEnd]);
 				j = childEnd - 1;
@@ -216,9 +311,9 @@ export function collectMissing(
 				if (open || !linked) out.linkLines.push(j);
 			}
 			const copy = open && linked ? text.replace(LINK_RE, '') : reopen ? unmigrate(text, ctx.isStamp) : text;
-			out.restored.push(redate(dedent(copy, indent), date, ctx));
+			block.push({ text: redate(dedent(copy, indent), date, ctx) });
 		}
-		// Below a child that is still in today, missing tasks come back on their own
+		if (!place(block, start)) waiting.push({ block, start });
 		for (const [from, to] of kept) {
 			walkBlocks(
 				lines.slice(from, to),
@@ -230,6 +325,13 @@ export function collectMissing(
 		}
 	};
 	walkBlocks(lines, fileDate, ctx, isHead, restore);
+	// Placing a task may free the spot of the one above it
+	for (let before = -1; waiting.length !== before; ) {
+		before = waiting.length;
+		waiting = waiting.filter(({ block, start }) => !place(block, start));
+	}
+	for (const { block } of waiting) out.restored.push(...block.filter((b) => !b.copy).map((b) => b.text));
+	out.today = note.map((l) => l.text);
 	return out;
 }
 

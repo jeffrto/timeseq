@@ -192,14 +192,10 @@ test('restores children inside the block', () => {
 	assert.equal(r.tasks, 3);
 });
 
-test('child under a done or still present parent comes back alone', () => {
+test('child under a done parent that was not carried comes back alone', () => {
 	const child = '\t- [>] **09:01:00**: child' + LINK;
 	const alone = ['- [ ] **2026-12-22 09:01:00**: child'];
 	assert.deepEqual(missing(['- [x] **09:00:00**: parent ✅ 10:00:00', child]).restored, alone);
-	assert.deepEqual(
-		missing(['- [>] **09:00:00**: parent' + LINK, child], ['- [ ] **2026-12-22 09:00:00**: parent']).restored,
-		alone,
-	);
 });
 
 test('children still in today are not duplicated', () => {
@@ -211,10 +207,13 @@ test('children still in today are not duplicated', () => {
 		'\t- [>] **09:03:00**: tickets' + LINK,
 	];
 	const r = missing(lines, ['- [ ] **2026-12-22 09:01:00**: bag', '\tbag note']);
-	assert.deepEqual(r.restored, [
+	assert.deepEqual(r.restored, []);
+	assert.deepEqual(r.today, [
 		'- [ ] **2026-12-22 09:00:00**: trip',
+		'\t- [ ] **2026-12-22 09:01:00**: bag',
+		'\t\tbag note',
+		'\t\t- [ ] **2026-12-22 09:02:00**: socks',
 		'\t- [ ] **2026-12-22 09:03:00**: tickets',
-		'- [ ] **2026-12-22 09:02:00**: socks',
 	]);
 	assert.equal(r.tasks, 3);
 });
@@ -278,4 +277,85 @@ test('editLines keeps the line endings of the note', () => {
 	const add = (lines: string[]) => [...lines.slice(0, 1), 'x', ...lines.slice(1)];
 	assert.equal(editLines('a\r\nb\r\n', add), 'a\r\nx\r\nb\r\n');
 	assert.equal(editLines('a\nb\n', add), 'a\nx\nb\n');
+});
+
+const src = (time: string, text: string) => `- [>] **${time}**: ${text}${LINK}`;
+const copy = (time: string, text: string) => `- [ ] **2026-12-22 ${time}**: ${text}`;
+
+test('a parent comes back above its children, in the original order', () => {
+	const lines = [
+		src('09:00:00', 'trip'),
+		'\t' + src('09:01:00', 'charger'),
+		'\t' + src('09:02:00', 'tickets'),
+		'\t' + src('09:03:00', 'bag'),
+		'\t\t' + src('09:04:00', 'socks'),
+		'\t' + src('09:05:00', 'hat'),
+	];
+	const all = [
+		copy('09:00:00', 'trip'),
+		'\t' + copy('09:01:00', 'charger'),
+		'\t' + copy('09:02:00', 'tickets'),
+		'\t' + copy('09:03:00', 'bag'),
+		'\t\t' + copy('09:04:00', 'socks'),
+		'\t' + copy('09:05:00', 'hat'),
+	];
+	const before = ['## [[2026-12-23]]', '- first'];
+	const after = ['- last', ''];
+	// Whatever is deleted, the note goes back to how it was
+	for (let mask = 1; mask < 1 << all.length; mask++) {
+		const kept = all.filter((_, n) => !(mask & (1 << n)));
+		if (!kept.length) continue;
+		const r = missing(lines, [...before, ...kept, ...after]);
+		assert.deepEqual(r.restored, [], `mask ${mask}`);
+		assert.deepEqual([...r.today].sort(), [...before, ...all, ...after].sort(), `mask ${mask}`);
+		assert.equal(r.today.indexOf(all[0]), 2, `mask ${mask}`);
+		assert.equal(r.today.indexOf(all[4]), r.today.indexOf(all[3]) + 1, `mask ${mask}`);
+		assert.deepEqual(missing(lines, r.today).today, r.today);
+	}
+});
+
+test('a parent goes to the end when it would take over other sub-items', () => {
+	const lines = [src('09:00:00', 'trip'), '\t' + src('09:01:00', 'tickets')];
+	const today = ['- other', '\t' + copy('09:01:00', 'tickets'), '\t- sub-item of other'];
+	const r = missing(lines, today);
+	assert.deepEqual(r.today, today);
+	assert.deepEqual(r.restored, [copy('09:00:00', 'trip')]);
+});
+
+test('a child goes below its parent wherever the parent is', () => {
+	const lines = [src('09:00:00', 'trip'), '\t' + src('09:01:00', 'tickets'), '\t\tnote'];
+	const r = missing(lines, ['- group', '\t' + copy('09:00:00', 'trip'), '- last']);
+	assert.deepEqual(r.restored, []);
+	assert.deepEqual(r.today, [
+		'- group',
+		'\t' + copy('09:00:00', 'trip'),
+		'\t\t' + copy('09:01:00', 'tickets'),
+		'\t\t\tnote',
+		'- last',
+	]);
+});
+
+test('several parents in a row each go back above their own children', () => {
+	const names = ['a', 'b', 'c'];
+	const lines = names.flatMap((n, i) => [src(`09:0${i}:00`, n), '\t' + src(`10:0${i}:00`, `${n} child`)]);
+	const all = names.flatMap((n, i) => [copy(`09:0${i}:00`, n), '\t' + copy(`10:0${i}:00`, `${n} child`)]);
+	const r = missing(lines, all.filter((t) => t.startsWith('\t')));
+	assert.deepEqual(r.today, all);
+	assert.deepEqual(r.restored, []);
+});
+
+test('a parent takes back children that are in another order', () => {
+	const lines = [src('09:00:00', 'trip'), ...['a', 'b', 'c'].map((n, i) => '\t' + src(`09:0${i + 1}:00`, n))];
+	const child = (i: number, n: string) => '\t' + copy(`09:0${i}:00`, n);
+	const kept = [child(1, 'a'), child(3, 'c'), child(2, 'b')];
+	const r = missing(lines, [...kept, '- last']);
+	assert.deepEqual(r.today, [copy('09:00:00', 'trip'), ...kept, '- last']);
+	assert.deepEqual(r.restored, []);
+	assert.deepEqual(missing(lines, [child(3, 'c'), child(1, 'a'), '- last']).today, [
+		copy('09:00:00', 'trip'),
+		child(2, 'b'),
+		child(3, 'c'),
+		child(1, 'a'),
+		'- last',
+	]);
 });

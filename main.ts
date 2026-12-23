@@ -320,36 +320,47 @@ export default class TimelogPlugin extends Plugin {
 			const { view } = leaf;
 			if (notes.todayFile && view instanceof MarkdownView && view.file === notes.todayFile) await view.save();
 		}
-		const todayLines = notes.todayFile ? splitLines(await this.app.vault.read(notes.todayFile)) : [];
-		const latest = earlier[earlier.length - 1].file;
-		const collect = (lines: string[], file: TFile, fileDate: string) =>
-			collectMissing(lines, fileDate, cctx, todayDate, todayLines, file === latest);
-
-		const toLink: { file: TFile; fileDate: string }[] = [];
-		const restored: string[] = [];
-		let tasks = 0;
+		const sources: { file: TFile; fileDate: string; lines: string[] }[] = [];
 		for (const { file, fileDate } of earlier) {
-			const r = collect(splitLines(await this.app.vault.read(file)), file, fileDate);
-			restored.push(...r.restored);
-			tasks += r.tasks;
-			if (r.linkLines.length) toLink.push({ file, fileDate });
+			sources.push({ file, fileDate, lines: splitLines(await this.app.vault.read(file)) });
 		}
-		if (!restored.length) {
+		const collect = (lines: string[], n: number, todayLines: string[]) =>
+			collectMissing(lines, sources[n].fileDate, cctx, todayDate, todayLines, n === sources.length - 1);
+
+		let tasks = 0;
+		// Today's note as each source found it, to get the same result when linking
+		let seen: string[][] = [];
+		const restore = (todayLines: string[]) => {
+			const restored: string[] = [];
+			tasks = 0;
+			seen = [];
+			// Newest first: their tasks are lower in today's note and must be in place before the ones above
+			for (let n = sources.length - 1; n >= 0; n--) {
+				seen[n] = todayLines;
+				const r = collect(sources[n].lines, n, todayLines);
+				todayLines = r.today;
+				restored.unshift(...r.restored);
+				tasks += r.tasks;
+			}
+			return restored.length ? insertCarried(todayLines, todayDate, restored, cctx) : todayLines;
+		};
+
+		restore(notes.todayFile ? splitLines(await this.app.vault.read(notes.todayFile)) : []);
+		if (!tasks) {
 			new Notice('Timeseq: nothing to restore');
 			return;
 		}
 
 		const todayFile = notes.todayFile ?? (await createDailyNote(notes.today));
-		await this.app.vault.process(todayFile, (text) =>
-			editLines(text, (lines) => insertCarried(lines, todayDate, restored, cctx)),
-		);
-		for (const { file, fileDate } of toLink) {
+		await this.app.vault.process(todayFile, (text) => editLines(text, restore));
+		for (const [n, { file, lines }] of sources.entries()) {
+			if (!collect(lines, n, seen[n]).linkLines.length) continue;
 			await this.app.vault.process(file, (text) =>
-				editLines(text, (lines) => {
-					for (const n of collect(lines, file, fileDate).linkLines) {
-						lines[n] = linkMigrated(lines[n], cctx.isStamp, dest);
+				editLines(text, (current) => {
+					for (const line of collect(current, n, seen[n]).linkLines) {
+						current[line] = linkMigrated(current[line], cctx.isStamp, dest);
 					}
-					return lines;
+					return current;
 				}),
 			);
 		}

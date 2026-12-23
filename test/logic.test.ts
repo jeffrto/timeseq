@@ -7,6 +7,7 @@ import {
 	onLineChanged,
 	onTyped,
 	parseLine,
+	stampRange,
 } from '../src/logic';
 
 const ctx = {
@@ -167,4 +168,11 @@ test('Checking a task that already has a completion stamp adds nothing', () => {
 
 test('findSection ignores headings inside code', () => {
 	assert.equal(findSection(doc('## [[2026-11-27]]', '```', '# x', '```', ''), 4, ctx)?.date, '2026-11-27');
+});
+
+test('stampRange covers "**time**:" after marker and checkbox', () => {
+	const t = '\t- [ ] **10:00:00**: hello';
+	const r = stampRange(t, ctx.isStamp);
+	assert.equal(r && t.slice(r.from, r.to), '**10:00:00**:');
+	assert.equal(stampRange('- **bold**: x', ctx.isStamp), null);
 });

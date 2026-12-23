@@ -14,6 +14,7 @@ import { isHeading } from './src/logic';
 import type { Ctx } from './src/logic';
 import { createFilter } from './src/filter';
 import { doneText } from './src/completion';
+import { markRenderedStamps, stampHighlighter } from './src/stamp-style';
 
 interface TimelogSettings {
 	logFormat: string;
@@ -22,6 +23,7 @@ interface TimelogSettings {
 	completionDateFormat: string;
 	completionDuration: boolean;
 	autoAddDateHeading: boolean;
+	subtleTimestamps: boolean;
 }
 
 const DEFAULT_SETTINGS: TimelogSettings = {
@@ -31,6 +33,7 @@ const DEFAULT_SETTINGS: TimelogSettings = {
 	completionDateFormat: '',
 	completionDuration: true,
 	autoAddDateHeading: true,
+	subtleTimestamps: false,
 };
 
 const DEFAULT_HEADER_FORMAT = 'YYYY-MM-DD';
@@ -50,6 +53,11 @@ export default class TimelogPlugin extends Plugin {
 		this.registerEditorExtension(
 			EditorState.transactionFilter.of(createFilter(() => this.ctx())),
 		);
+
+		const isStamp = (text: string) => moment(text, this.timeFormat(), true).isValid();
+		this.registerEditorExtension(stampHighlighter(isStamp));
+		this.registerMarkdownPostProcessor((el) => markRenderedStamps(el, isStamp));
+		this.applySubtle();
 
 		this.statusBarItemEl = this.addStatusBarItem();
 		this.statusBarItemEl.hide();
@@ -100,6 +108,14 @@ export default class TimelogPlugin extends Plugin {
 		});
 
 		this.addSettingTab(new TimelogSettingTab(this.app, this));
+	}
+
+	onunload() {
+		document.body.removeClass('timeseq-subtle');
+	}
+
+	applySubtle() {
+		document.body.toggleClass('timeseq-subtle', this.settings.subtleTimestamps);
 	}
 
 	ctx(): Ctx {
@@ -288,6 +304,17 @@ class TimelogSettingTab extends PluginSettingTab {
 			.addToggle((toggle) =>
 				toggle.setValue(this.plugin.settings.completionDuration).onChange(async (value) => {
 					this.plugin.settings.completionDuration = value;
+					await this.plugin.saveSettings();
+				}),
+			);
+
+		new Setting(containerEl)
+			.setName('Subtle timestamps')
+			.setDesc('Show timestamps smaller, lighter and not bold. Only changes how they look; the note text stays the same.')
+			.addToggle((toggle) =>
+				toggle.setValue(this.plugin.settings.subtleTimestamps).onChange(async (value) => {
+					this.plugin.settings.subtleTimestamps = value;
+					this.plugin.applySubtle();
 					await this.plugin.saveSettings();
 				}),
 			);

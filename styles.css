@@ -1,0 +1,8 @@
+body.timeseq-subtle .timeseq-stamp,
+body.timeseq-subtle .timeseq-stamp .cm-strong,
+body.timeseq-subtle .timeseq-stamp .cm-formatting {
+	font-weight: normal;
+	color: var(--text-faint);
+	font-size: 0.85em;
+	font-variant-numeric: tabular-nums;
+}

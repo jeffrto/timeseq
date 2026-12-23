@@ -212,3 +212,10 @@ export function onLineChanged(doc: DocLike, oldText: string, lineNo: number, ctx
 	}
 	return [];
 }
+
+// Range of "**time**:" in a line, for styling
+export function stampRange(text: string, isStamp: (s: string) => boolean): { from: number; to: number } | null {
+	const p = parseLine(text, isStamp);
+	if (!p.stamp) return null;
+	return { from: p.prefixLen, to: p.prefixLen + p.stamp.trimEnd().length };
+}

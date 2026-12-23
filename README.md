@@ -46,6 +46,7 @@ The plugin uses your Daily Note settings (if enabled) to match your preferred da
 - **Completion date format** – Format of the date added when a task is finished on a later day (empty = daily note file name format).
 - **Completion duration** – Append how long the task took.
 - **Auto-add date heading** – Add a new dated heading when the date rolls over.
+- **Subtle timestamps** – Show timestamps smaller, lighter and not bold (editor and reading view). The note text is unchanged.
 
 ## Installation
 
